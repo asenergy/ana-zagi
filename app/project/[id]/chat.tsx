@@ -28,14 +28,18 @@ export default function ProjectChatScreen() {
   const send = async () => {
     if (!text.trim() || !id) return;
     await lightImpact();
-    addMessage({
-      projectId: id,
-      sender: 'You',
-      text: text.trim(),
-      timestamp: 'Now',
-      isOwn: true,
-    });
-    setText('');
+    try {
+      await addMessage({
+        projectId: id,
+        sender: 'You',
+        text: text.trim(),
+        timestamp: 'Now',
+        isOwn: true,
+      });
+      setText('');
+    } catch (err) {
+      console.warn('addMessage failed', err);
+    }
   };
 
   return (

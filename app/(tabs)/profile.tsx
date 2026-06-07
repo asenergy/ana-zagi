@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { MobileTopBar } from '@/components/ui/MobileTopBar';
@@ -6,8 +7,9 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
 import { ContractorProfileHub } from '@/components/contractor/ContractorProfileHub';
-import { MOCK_PLANS } from '@/data/mock/seed';
+import { getClientPlans } from '@/lib/api/admin';
 import { useAuthStore } from '@/stores/authStore';
+import type { SubscriptionPlan } from '@/data/mock/types';
 import { colors, spacing } from '@/theme/tokens';
 import { textStyles } from '@/theme/typography';
 
@@ -15,6 +17,22 @@ export default function ProfileScreen() {
   const router = useRouter();
   const { displayName, phone, role, signOut } = useAuthStore();
   const isContractor = role === 'contractor';
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+
+  useEffect(() => {
+    if (isContractor) return;
+    let active = true;
+    getClientPlans()
+      .then((items) => {
+        if (active) setPlans(items);
+      })
+      .catch(() => {
+        if (active) setPlans([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isContractor]);
 
   return (
     <View style={styles.root}>
@@ -50,7 +68,7 @@ export default function ProfileScreen() {
             <Text style={styles.disclaimer}>
               Prices shown for information only. In-app purchases coming soon.
             </Text>
-            {MOCK_PLANS.map((plan) => (
+            {plans.map((plan) => (
               <Card key={plan.id} style={styles.planCard}>
                 <Text style={styles.planName}>{plan.name}</Text>
                 <Text style={styles.planPrice}>{plan.price}</Text>
@@ -74,6 +92,16 @@ export default function ProfileScreen() {
             </Pressable>
           </>
         )}
+
+        <Pressable
+          style={styles.linkRow}
+          onPress={() => router.push('/legal')}
+          accessibilityRole="button"
+          accessibilityLabel="Legal and privacy"
+        >
+          <Text style={styles.link}>Legal & Privacy</Text>
+          <MaterialIcon name="chevron-right" size={20} color={colors.onSurfaceVariant} />
+        </Pressable>
 
         <PrimaryButton
           label="Sign Out"

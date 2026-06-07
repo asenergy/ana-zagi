@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Card } from '@/components/ui/Card';
@@ -6,11 +6,12 @@ import { Chip } from '@/components/ui/Chip';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
-import { MOCK_CONTRACTOR_PLANS } from '@/data/mock/seed';
+import { getContractorPlans } from '@/lib/api/admin';
 import {
   selectProfileCompletion,
   useContractorProfileStore,
 } from '@/stores/contractorProfileStore';
+import type { ContractorGrowthPlan } from '@/data/mock/types';
 import { colors, radii, spacing } from '@/theme/tokens';
 import { textStyles } from '@/theme/typography';
 
@@ -24,10 +25,26 @@ export function ContractorProfileHub({ displayName, compact }: Props) {
   const hydrate = useContractorProfileStore((s) => s.hydrate);
   const profile = useContractorProfileStore((s) => s.profile);
   const completionPct = useContractorProfileStore(selectProfileCompletion);
+  const [plans, setPlans] = useState<ContractorGrowthPlan[]>([]);
 
   useEffect(() => {
     void hydrate();
   }, [hydrate]);
+
+  useEffect(() => {
+    if (compact) return;
+    let active = true;
+    getContractorPlans()
+      .then((items) => {
+        if (active) setPlans(items);
+      })
+      .catch(() => {
+        if (active) setPlans([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [compact]);
 
   const onPlanPress = (planName: string) => {
     Alert.alert(
@@ -111,7 +128,7 @@ export function ContractorProfileHub({ displayName, compact }: Props) {
             site subscription plans.
           </Text>
 
-          {MOCK_CONTRACTOR_PLANS.map((plan) => (
+          {plans.map((plan) => (
             <Card
               key={plan.id}
               style={{

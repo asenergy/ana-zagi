@@ -7,15 +7,34 @@ import {
   normalizeNational,
 } from '@/data/countries';
 import type { UserRole } from '@/data/mock/types';
+import {
+  getMe,
+  patchMe,
+  requestOtp as apiRequestOtp,
+  verifyOtp as apiVerifyOtp,
+  type ApiUser,
+} from '@/lib/api/auth';
+import { setTokenGetter } from '@/lib/api/client';
+import { connectSocket, disconnectSocket } from '@/lib/api/socket';
 
 const STORAGE_KEY = 'ana-zagi-auth';
+const DEV_BYPASS_CODE = '123456';
 
-function createUserId(): string {
-  return `u-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
+type Persisted = {
+  token: string;
+  userId: string;
+  profileComplete: boolean;
+  phone: string;
+  phoneCountryCode: string;
+  phoneNational: string;
+  businessName: string;
+  role: UserRole | null;
+  displayName: string;
+};
 
 type AuthState = {
   hydrated: boolean;
+  token: string;
   userId: string;
   profileComplete: boolean;
   phone: string;
@@ -25,6 +44,12 @@ type AuthState = {
   role: UserRole | null;
   displayName: string;
   hydrate: () => Promise<void>;
+  requestOtp: (phoneCountryCode: string, phoneNational: string) => Promise<void>;
+  verifyOtp: (
+    phoneCountryCode: string,
+    phoneNational: string,
+    code: string,
+  ) => Promise<void>;
   completeProfile: (data: {
     phoneCountryCode: string;
     phoneNational: string;
@@ -42,82 +67,127 @@ type AuthState = {
 
 const defaultDial = getCountryByCode(DEFAULT_COUNTRY_CODE)?.dialCode ?? '+234';
 
+function emptyState(): Omit<Persisted, 'token'> & { token: string } {
+  return {
+    token: '',
+    userId: '',
+    profileComplete: false,
+    phone: '',
+    phoneCountryCode: defaultDial,
+    phoneNational: '',
+    businessName: '',
+    role: null,
+    displayName: 'Guest',
+  };
+}
+
+function fromApiUser(user: ApiUser, token: string): Persisted {
+  return {
+    token,
+    userId: user.userId,
+    profileComplete: user.profileComplete,
+    phone: user.phone,
+    phoneCountryCode: user.phoneCountryCode,
+    phoneNational: user.phoneNational,
+    businessName: user.businessName ?? '',
+    role: user.role,
+    displayName: user.displayName || 'Guest',
+  };
+}
+
+async function persist(next: Persisted): Promise<void> {
+  await setJSON(STORAGE_KEY, next);
+}
+
+let tokenRef = '';
+setTokenGetter(() => tokenRef);
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   hydrated: false,
-  userId: '',
-  profileComplete: false,
-  phone: '',
-  phoneCountryCode: defaultDial,
-  phoneNational: '',
-  businessName: '',
-  role: null,
-  displayName: 'Guest',
+  ...emptyState(),
   hydrate: async () => {
     if (get().hydrated) return;
-    const saved = await getJSON<{
-      userId?: string;
-      profileComplete: boolean;
-      phone: string;
-      phoneCountryCode?: string;
-      phoneNational?: string;
-      businessName: string;
-      role: UserRole | null;
-      displayName: string;
-    }>(STORAGE_KEY);
-    if (saved) {
-      const profileComplete = saved.profileComplete && saved.phone.trim().length > 0;
-      const phoneCountryCode = saved.phoneCountryCode ?? defaultDial;
-      const phoneNational = saved.phoneNational ?? '';
-      set({
-        ...saved,
-        userId: saved.userId ?? createUserId(),
-        phoneCountryCode,
-        phoneNational,
-        profileComplete,
-        hydrated: true,
-      });
-    } else {
-      set({ hydrated: true, userId: createUserId() });
+    const saved = await getJSON<Persisted>(STORAGE_KEY);
+    if (!saved || !saved.token) {
+      set({ hydrated: true, ...emptyState() });
+      return;
     }
+    tokenRef = saved.token;
+    set({ ...saved, hydrated: true });
+    connectSocket(saved.token);
+    try {
+      const fresh = await getMe();
+      const next = fromApiUser(fresh, saved.token);
+      await persist(next);
+      set(next);
+    } catch {
+      // token rejected — wipe local auth
+      tokenRef = '';
+      disconnectSocket();
+      await persist({ ...emptyState() } as Persisted);
+      set({ ...emptyState() });
+    }
+  },
+  requestOtp: async (phoneCountryCode, phoneNational) => {
+    await apiRequestOtp(phoneCountryCode, normalizeNational(phoneNational));
+  },
+  verifyOtp: async (phoneCountryCode, phoneNational, code) => {
+    const national = normalizeNational(phoneNational);
+    const { token, user } = await apiVerifyOtp(phoneCountryCode, national, code);
+    tokenRef = token;
+    connectSocket(token);
+    const next = fromApiUser(user, token);
+    await persist(next);
+    set(next);
   },
   completeProfile: async ({ phoneCountryCode, phoneNational, businessName = '', role }) => {
     const national = normalizeNational(phoneNational);
-    const phone = formatPhone(phoneCountryCode, national);
+    await apiRequestOtp(phoneCountryCode, national);
+    const { token, user } = await apiVerifyOtp(phoneCountryCode, national, DEV_BYPASS_CODE);
+    tokenRef = token;
+    connectSocket(token);
     const displayName =
-      businessName || (role === 'admin' ? 'Admin' : role === 'contractor' ? 'Contractor' : 'Client');
-    const userId = get().userId || createUserId();
-    const next = {
-      userId,
-      profileComplete: true,
-      phone,
-      phoneCountryCode,
-      phoneNational: national,
+      businessName.trim() ||
+      (role === 'admin' ? 'Admin' : role === 'contractor' ? 'Contractor' : 'Client');
+    const patched = await patchMe({
       businessName,
-      role,
       displayName,
-    };
-    await setJSON(STORAGE_KEY, next);
+      role,
+      profileComplete: true,
+    });
+    const next = fromApiUser(patched, token);
+    next.phone = formatPhone(phoneCountryCode, national);
+    next.phoneCountryCode = phoneCountryCode;
+    next.phoneNational = national;
+    await persist(next);
     set(next);
   },
   updateProfile: async ({ phoneCountryCode, phoneNational, businessName }) => {
     const national = normalizeNational(phoneNational);
-    const phone = formatPhone(phoneCountryCode, national);
-    const role = get().role;
-    const displayName =
-      businessName?.trim() ||
-      get().displayName ||
-      (role === 'admin' ? 'Admin' : role === 'contractor' ? 'Contractor' : 'Client');
-    const next = {
-      userId: get().userId,
+    const phoneChanged =
+      get().phoneCountryCode !== phoneCountryCode || get().phoneNational !== national;
+    let token = get().token;
+    let user: ApiUser;
+    if (phoneChanged) {
+      await apiRequestOtp(phoneCountryCode, national);
+      const verified = await apiVerifyOtp(phoneCountryCode, national, DEV_BYPASS_CODE);
+      token = verified.token;
+      tokenRef = token;
+      connectSocket(token);
+      user = verified.user;
+    } else {
+      user = await getMe();
+    }
+    const patched = await patchMe({
+      businessName,
+      displayName: businessName?.trim() || user.displayName,
       profileComplete: true,
-      phone,
-      phoneCountryCode,
-      phoneNational: national,
-      businessName: businessName ?? get().businessName,
-      role: get().role,
-      displayName,
-    };
-    await setJSON(STORAGE_KEY, next);
+    });
+    const next = fromApiUser(patched, token);
+    next.phone = formatPhone(phoneCountryCode, national);
+    next.phoneCountryCode = phoneCountryCode;
+    next.phoneNational = national;
+    await persist(next);
     set(next);
   },
   skipProfile: async () => {
@@ -132,25 +202,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
   },
   signOut: async () => {
-    const userId = get().userId || createUserId();
-    await setJSON(STORAGE_KEY, {
-      userId,
-      profileComplete: false,
-      phone: '',
-      phoneCountryCode: defaultDial,
-      phoneNational: '',
-      businessName: '',
-      role: null,
-      displayName: 'Guest',
-    });
-    set({
-      profileComplete: false,
-      phone: '',
-      phoneCountryCode: defaultDial,
-      phoneNational: '',
-      businessName: '',
-      role: null,
-      displayName: 'Guest',
-    });
+    tokenRef = '';
+    disconnectSocket();
+    await persist({ ...emptyState() } as Persisted);
+    set({ ...emptyState() });
   },
 }));

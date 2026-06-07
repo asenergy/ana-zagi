@@ -14,12 +14,14 @@ import { StatusBar } from 'expo-status-bar';
 import { MenuProvider } from '@/contexts/MenuContext';
 import { AppMenuDrawer } from '@/components/ui/AppMenuDrawer';
 import { useAuthStore } from '@/stores/authStore';
+import { useLegalStore } from '@/stores/legalStore';
 import { useAuthRouting } from '@/hooks/useAuthRouting';
 
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
   const hydrated = useAuthStore((s) => s.hydrated);
+  const legalHydrated = useLegalStore((s) => s.hydrated);
   const [fontsLoaded] = useFonts({
     Inter_400Regular,
     Inter_500Medium,
@@ -29,13 +31,14 @@ export default function RootLayout() {
 
   useEffect(() => {
     void useAuthStore.getState().hydrate();
+    void useLegalStore.getState().hydrate();
   }, []);
 
   useEffect(() => {
-    if (fontsLoaded && hydrated) {
+    if (fontsLoaded && hydrated && legalHydrated) {
       SplashScreen.hideAsync();
     }
-  }, [fontsLoaded, hydrated]);
+  }, [fontsLoaded, hydrated, legalHydrated]);
 
   // Auth routing must run while the navigator is mounted — never return null here.
   useAuthRouting();

@@ -87,6 +87,7 @@ export function AppMenuDrawer() {
         Alert.alert('Help & Support', 'Contact support at help@anazagi.com');
       },
     },
+    { label: 'Legal & Privacy', icon: 'gavel', href: '/legal' },
   ];
 
   const roleItems: MenuItem[] =

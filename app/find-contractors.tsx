@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { MobileTopBar } from '@/components/ui/MobileTopBar';
@@ -5,14 +6,34 @@ import { Card } from '@/components/ui/Card';
 import { Chip } from '@/components/ui/Chip';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
 import { MaterialIcon } from '@/components/ui/MaterialIcon';
-import { MOCK_CONTRACTORS } from '@/data/mock/seed';
+import { listContractors } from '@/lib/api/contractors';
 import { useAuthStore } from '@/stores/authStore';
+import type { Contractor } from '@/data/mock/types';
 import { colors, spacing } from '@/theme/tokens';
 import { textStyles } from '@/theme/typography';
 
 export default function FindContractorsScreen() {
   const router = useRouter();
   const role = useAuthStore((s) => s.role);
+  const [contractors, setContractors] = useState<Contractor[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    listContractors()
+      .then((items) => {
+        if (active) setContractors(items);
+      })
+      .catch(() => {
+        if (active) setContractors([]);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <View style={styles.root}>
@@ -28,7 +49,10 @@ export default function FindContractorsScreen() {
             <Text style={styles.ownLinkText}>View your public profile</Text>
           </Pressable>
         ) : null}
-        {MOCK_CONTRACTORS.map((c) => (
+        {!loading && contractors.length === 0 ? (
+          <Text style={styles.empty}>No contractors yet. Check back soon.</Text>
+        ) : null}
+        {contractors.map((c) => (
           <Pressable
             key={c.id}
             onPress={() => router.push(`/contractor-profile?id=${c.id}`)}
@@ -66,6 +90,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   ownLinkText: { ...textStyles.bodyMd, color: colors.onSecondaryFixed, fontWeight: '600' },
+  empty: { ...textStyles.bodyMd, color: colors.onSurfaceVariant, marginBottom: spacing.md },
   card: { marginBottom: spacing.md },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   name: { ...textStyles.titleLg, color: colors.onSurface },

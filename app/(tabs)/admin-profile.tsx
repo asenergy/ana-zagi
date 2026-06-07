@@ -45,6 +45,17 @@ export default function AdminProfileScreen() {
           </Pressable>
         ))}
 
+        <Pressable
+          style={styles.row}
+          onPress={() => router.push('/legal')}
+          accessibilityRole="button"
+          accessibilityLabel="Legal and privacy"
+        >
+          <MaterialIcon name="gavel" size={22} color={colors.secondary} />
+          <Text style={styles.rowLabel}>Legal & Privacy</Text>
+          <MaterialIcon name="chevron-right" size={20} color={colors.onSurfaceVariant} />
+        </Pressable>
+
         <PrimaryButton
           label="Sign Out"
           onPress={() => signOut()}

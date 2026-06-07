@@ -53,5 +53,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   extra: {
     privacyPolicyUrl: 'https://anazagi.example.com/privacy',
+    apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://192.168.1.38:4000',
   },
 });

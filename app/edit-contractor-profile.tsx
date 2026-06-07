@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import * as ImagePicker from 'expo-image-picker';
+import { pickAndUpload } from '@/lib/api/uploads';
 import { MobileTopBar } from '@/components/ui/MobileTopBar';
 import { TextField } from '@/components/ui/TextField';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
@@ -42,6 +42,7 @@ export default function EditContractorProfileScreen() {
   const updateProfile = useContractorProfileStore((s) => s.updateProfile);
   const addPortfolioItem = useContractorProfileStore((s) => s.addPortfolioItem);
   const removePortfolioItem = useContractorProfileStore((s) => s.removePortfolioItem);
+  const setPortfolioItemImage = useContractorProfileStore((s) => s.setPortfolioItemImage);
 
   const [headline, setHeadline] = useState(profile.headline);
   const [bio, setBio] = useState(profile.bio);
@@ -118,14 +119,12 @@ export default function EditContractorProfileScreen() {
   };
 
   const pickPortfolioImage = async (itemId: string) => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== 'granted') return;
-    const result = await ImagePicker.launchImageLibraryAsync({ quality: 0.8 });
-    if (!result.canceled && result.assets[0]) {
-      const items = profile.portfolioItems.map((p) =>
-        p.id === itemId ? { ...p, imageUri: result.assets[0].uri } : p,
-      );
-      await updateProfile({ portfolioItems: items });
+    try {
+      const result = await pickAndUpload('portfolio');
+      if (!result) return;
+      await setPortfolioItemImage(itemId, result.key);
+    } catch (err) {
+      Alert.alert('Upload failed', err instanceof Error ? err.message : 'Try again.');
     }
   };
 

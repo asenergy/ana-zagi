@@ -1,83 +1,39 @@
 import { create } from 'zustand';
+import type {
+  ChatMessage,
+  Conversation,
+  InventoryItem,
+  Project,
+  SiteUpdate,
+  UserRole,
+} from '@/data/mock/types';
 import {
-  MOCK_CHAT_MESSAGES,
-  MOCK_CONVERSATIONS,
-  MOCK_INVENTORY,
-  MOCK_PROJECTS,
-  MOCK_SITE_UPDATES,
-} from '@/data/mock/seed';
-import type { ChatMessage, Project, ProjectMember, SiteUpdate, UserRole } from '@/data/mock/types';
-import { getJSON, setJSON } from '@/lib/storage';
-
-const STORAGE_KEY = 'ana-zagi-projects';
-
-function generateJoinCode(existing: Project[]): string {
-  const codes = new Set(existing.map((p) => p.joinCode));
-  for (let i = 0; i < 50; i++) {
-    const code = String(Math.floor(10000000 + Math.random() * 90000000));
-    if (!codes.has(code)) return code;
-  }
-  return String(Date.now()).slice(-8);
-}
-
-function slugId(title: string): string {
-  return (
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') +
-    '-' +
-    Date.now().toString(36)
-  );
-}
-
-function migrateMockProjects(userId: string, displayName: string, role: UserRole): Project[] {
-  return MOCK_PROJECTS.map((p, i) => ({
-    ...p,
-    joinCode: p.joinCode ?? String(48291000 + i),
-    createdByUserId: p.createdByUserId ?? userId,
-    members: p.members ?? [
-      {
-        userId,
-        displayName,
-        role,
-        joinedAt: new Date().toISOString(),
-      },
-    ],
-  }));
-}
-
-function ensureProjectFields(
-  projects: Partial<Project>[],
-  userId: string,
-  displayName: string,
-  role: UserRole,
-): Project[] {
-  return projects.map((p, i) => ({
-    id: p.id!,
-    title: p.title!,
-    location: p.location!,
-    status: p.status ?? 'Active',
-    scheduleLabel: p.scheduleLabel ?? 'On Schedule',
-    progressPercent: p.progressPercent ?? 0,
-    lastUpdated: p.lastUpdated ?? 'Just now',
-    phases: p.phases ?? [],
-    joinCode: p.joinCode ?? String(48291000 + i),
-    createdByUserId: p.createdByUserId ?? userId,
-    members:
-      p.members && p.members.length > 0
-        ? p.members
-        : [{ userId, displayName, role, joinedAt: new Date().toISOString() }],
-  }));
-}
+  createMessage,
+  createProjectApi,
+  createSiteUpdate,
+  getProjectMessages,
+  getProjectUpdates,
+  joinProjectApi,
+  listConversations,
+  listProjects,
+  toClientChatMessage,
+  type ApiChatMessage,
+} from '@/lib/api/projects';
+import { ApiError } from '@/lib/api/client';
+import {
+  joinProjectRoom,
+  onProjectMessage,
+  onProjectUpdate,
+} from '@/lib/api/socket';
+import { useAuthStore } from '@/stores/authStore';
 
 type ProjectState = {
   hydrated: boolean;
   allProjects: Project[];
   siteUpdates: SiteUpdate[];
-  conversations: typeof MOCK_CONVERSATIONS;
+  conversations: Conversation[];
   messages: ChatMessage[];
-  inventory: typeof MOCK_INVENTORY;
+  inventory: InventoryItem[];
   hydrate: (userId: string, displayName: string, role: UserRole) => Promise<void>;
   getMyProjects: (userId: string) => Project[];
   createProject: (
@@ -88,107 +44,142 @@ type ProjectState = {
     code: string,
     member: { userId: string; displayName: string; role: UserRole },
   ) => Promise<{ ok: true; project: Project } | { ok: false; error: string }>;
-  addSiteUpdate: (update: Omit<SiteUpdate, 'id'>) => void;
-  addMessage: (msg: Omit<ChatMessage, 'id'>) => void;
+  addSiteUpdate: (update: Omit<SiteUpdate, 'id'>) => Promise<void>;
+  addMessage: (msg: Omit<ChatMessage, 'id'>) => Promise<void>;
+  ingestRemoteMessage: (msg: ApiChatMessage) => void;
+  ingestRemoteUpdate: (update: SiteUpdate) => void;
+  refreshProject: (projectId: string) => Promise<void>;
 };
 
-async function persistProjects(projects: Project[]) {
-  await setJSON(STORAGE_KEY, { projects });
+function withoutId<T>(arr: T[], id: string, key: keyof T = 'id' as keyof T): T[] {
+  return arr.filter((x) => (x[key] as unknown as string) !== id);
 }
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
   hydrated: false,
   allProjects: [],
-  siteUpdates: MOCK_SITE_UPDATES,
-  conversations: MOCK_CONVERSATIONS,
-  messages: MOCK_CHAT_MESSAGES,
-  inventory: MOCK_INVENTORY,
+  siteUpdates: [],
+  conversations: [],
+  messages: [],
+  inventory: [],
 
-  hydrate: async (userId, displayName, role) => {
+  hydrate: async (userId) => {
     if (get().hydrated) return;
-    const saved = await getJSON<{ projects: Partial<Project>[] }>(STORAGE_KEY);
-    let allProjects: Project[];
-    if (saved?.projects?.length) {
-      allProjects = ensureProjectFields(saved.projects, userId, displayName, role);
-    } else {
-      allProjects = migrateMockProjects(userId, displayName, role);
-      await persistProjects(allProjects);
+    try {
+      const projects = await listProjects();
+      const [updates, msgArrays, conversations] = await Promise.all([
+        Promise.all(projects.map((p) => getProjectUpdates(p.id).catch(() => []))),
+        Promise.all(projects.map((p) => getProjectMessages(p.id).catch(() => []))),
+        listConversations().catch(() => [] as Conversation[]),
+      ]);
+      const siteUpdates = updates.flat();
+      const messages: ChatMessage[] = msgArrays
+        .flat()
+        .map((m) => toClientChatMessage(m, userId));
+      set({
+        allProjects: projects,
+        siteUpdates,
+        messages,
+        conversations,
+        hydrated: true,
+      });
+      for (const p of projects) joinProjectRoom(p.id);
+    } catch (err) {
+      // Token missing/expired or server unreachable — leave state empty, mark hydrated to unblock UI
+      if (err instanceof ApiError && err.status === 401) {
+        // auth will redirect to onboarding
+      }
+      set({ hydrated: true });
     }
-    set({ allProjects, hydrated: true });
   },
 
   getMyProjects: (userId) =>
     get().allProjects.filter((p) => p.members.some((m) => m.userId === userId)),
 
-  createProject: async (input, member) => {
-    const all = get().allProjects;
-    const project: Project = {
-      id: slugId(input.title),
+  createProject: async (input) => {
+    const project = await createProjectApi({
       title: input.title.trim(),
       location: input.location.trim(),
-      status: 'Active',
-      scheduleLabel: 'On Schedule',
-      progressPercent: 0,
-      lastUpdated: 'Just now',
-      phases: [
-        { name: 'Foundation', percent: 0 },
-        { name: 'Structure', percent: 0 },
-        { name: 'Finishing', percent: 0 },
-      ],
-      joinCode: generateJoinCode(all),
-      createdByUserId: member.userId,
-      members: [
-        {
-          userId: member.userId,
-          displayName: member.displayName,
-          role: member.role,
-          joinedAt: new Date().toISOString(),
-        },
-      ],
-    };
-    const allProjects = [project, ...all];
-    await persistProjects(allProjects);
-    set({ allProjects });
+    });
+    set({ allProjects: [project, ...get().allProjects] });
+    joinProjectRoom(project.id);
     return project;
   },
 
-  joinProject: async (code, member) => {
+  joinProject: async (code) => {
     const normalized = code.replace(/\D/g, '').slice(0, 8);
     if (normalized.length !== 8) {
       return { ok: false, error: 'Enter a valid 8-digit project code.' };
     }
-    const project = get().allProjects.find((p) => p.joinCode === normalized);
-    if (!project) {
-      return { ok: false, error: 'No project found with that code.' };
-    }
-    if (project.members.some((m) => m.userId === member.userId)) {
+    try {
+      const project = await joinProjectApi(normalized);
+      const existing = get().allProjects.find((p) => p.id === project.id);
+      const allProjects = existing
+        ? get().allProjects.map((p) => (p.id === project.id ? project : p))
+        : [project, ...get().allProjects];
+      set({ allProjects });
+      joinProjectRoom(project.id);
       return { ok: true, project };
+    } catch (err) {
+      const message =
+        err instanceof ApiError && err.status === 404
+          ? 'No project found with that code.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not join project.';
+      return { ok: false, error: message };
     }
-    const updated: Project = {
-      ...project,
-      members: [
-        ...project.members,
-        {
-          userId: member.userId,
-          displayName: member.displayName,
-          role: member.role,
-          joinedAt: new Date().toISOString(),
-        },
-      ],
-    };
-    const allProjects = get().allProjects.map((p) => (p.id === project.id ? updated : p));
-    await persistProjects(allProjects);
-    set({ allProjects });
-    return { ok: true, project: updated };
   },
 
-  addSiteUpdate: (update) => {
-    const id = `su-${Date.now()}`;
-    set({ siteUpdates: [{ ...update, id }, ...get().siteUpdates] });
+  addSiteUpdate: async (update) => {
+    const created = await createSiteUpdate(update.projectId, {
+      title: update.title,
+      body: update.body,
+      timestampLabel: update.timestamp,
+      ...(update.imageUri ? { imageKey: update.imageUri } : {}),
+    });
+    // Server response already has author and imageUri populated; replace.
+    set({ siteUpdates: [created, ...get().siteUpdates] });
   },
 
-  addMessage: (msg) => {
-    const id = `m-${Date.now()}`;
-    set({ messages: [...get().messages, { ...msg, id }] });
+  addMessage: async (msg) => {
+    const userId = useAuthStore.getState().userId;
+    const created = await createMessage(msg.projectId, msg.text);
+    const next = toClientChatMessage(created, userId);
+    set({ messages: [...withoutId(get().messages, next.id), next] });
+  },
+
+  ingestRemoteMessage: (msg) => {
+    const userId = useAuthStore.getState().userId;
+    const mapped = toClientChatMessage(msg, userId);
+    if (get().messages.some((m) => m.id === mapped.id)) return;
+    set({ messages: [...get().messages, mapped] });
+  },
+
+  ingestRemoteUpdate: (update) => {
+    if (get().siteUpdates.some((u) => u.id === update.id)) return;
+    set({ siteUpdates: [update, ...get().siteUpdates] });
+  },
+
+  refreshProject: async (projectId) => {
+    const [updates, messages] = await Promise.all([
+      getProjectUpdates(projectId).catch(() => [] as SiteUpdate[]),
+      getProjectMessages(projectId).catch(() => [] as ApiChatMessage[]),
+    ]);
+    const userId = useAuthStore.getState().userId;
+    const otherUpdates = get().siteUpdates.filter((u) => u.projectId !== projectId);
+    const otherMessages = get().messages.filter((m) => m.projectId !== projectId);
+    set({
+      siteUpdates: [...updates, ...otherUpdates],
+      messages: [...otherMessages, ...messages.map((m) => toClientChatMessage(m, userId))],
+    });
   },
 }));
+
+onProjectMessage((msg) => {
+  useProjectStore.getState().ingestRemoteMessage(msg);
+});
+
+onProjectUpdate((update) => {
+  useProjectStore.getState().ingestRemoteUpdate(update);
+});

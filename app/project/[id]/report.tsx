@@ -18,18 +18,22 @@ export default function DailySiteReportScreen() {
   const [weather, setWeather] = useState('');
   const [workers, setWorkers] = useState('');
 
-  const submit = () => {
+  const submit = async () => {
     if (!id || !title.trim()) return;
-    addSiteUpdate({
-      projectId: id,
-      title: title.trim(),
-      body: [body, weather && `Weather: ${weather}`, workers && `Workers on site: ${workers}`]
-        .filter(Boolean)
-        .join('\n'),
-      author: 'You',
-      timestamp: 'Just now',
-    });
-    router.back();
+    try {
+      await addSiteUpdate({
+        projectId: id,
+        title: title.trim(),
+        body: [body, weather && `Weather: ${weather}`, workers && `Workers on site: ${workers}`]
+          .filter(Boolean)
+          .join('\n'),
+        author: 'You',
+        timestamp: 'Just now',
+      });
+      router.back();
+    } catch (err) {
+      console.warn('addSiteUpdate failed', err);
+    }
   };
 
   return (

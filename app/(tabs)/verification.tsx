@@ -1,19 +1,56 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import { MobileTopBar } from '@/components/ui/MobileTopBar';
 import { Card } from '@/components/ui/Card';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
-import { MOCK_VERIFICATION_QUEUE } from '@/data/mock/seed';
+import { listVerifications, reviewVerification } from '@/lib/api/admin';
+import type { VerificationRequest } from '@/data/mock/types';
 import { colors, spacing } from '@/theme/tokens';
 import { textStyles } from '@/theme/typography';
 
 export default function VerificationQueueScreen() {
+  const [queue, setQueue] = useState<VerificationRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const items = await listVerifications('pending');
+      setQueue(items);
+    } catch {
+      setQueue([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const review = async (id: string, status: 'approved' | 'rejected') => {
+    setBusy(id);
+    try {
+      await reviewVerification(id, status);
+      setQueue((prev) => prev.filter((q) => q.id !== id));
+    } catch (err) {
+      Alert.alert('Could not update', err instanceof Error ? err.message : 'Try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <View style={styles.root}>
       <MobileTopBar title="Verification" showMenu={false} />
       <ScreenContainer>
         <Text style={styles.title}>Verification Queue</Text>
-        {MOCK_VERIFICATION_QUEUE.map((item) => (
+        {!loading && queue.length === 0 ? (
+          <Text style={styles.empty}>No pending requests right now.</Text>
+        ) : null}
+        {queue.map((item) => (
           <Card key={item.id} style={styles.card}>
             <View style={styles.avatar}>
               <Text style={styles.initials}>{item.name.slice(0, 2).toUpperCase()}</Text>
@@ -24,11 +61,17 @@ export default function VerificationQueueScreen() {
               <Text style={styles.time}>Submitted {item.submittedAt}</Text>
             </View>
             <View style={styles.actions}>
-              <PrimaryButton label="Approve" onPress={() => {}} style={styles.smallBtn} />
+              <PrimaryButton
+                label={busy === item.id ? '...' : 'Approve'}
+                onPress={() => review(item.id, 'approved')}
+                style={styles.smallBtn}
+                disabled={busy === item.id}
+              />
               <PrimaryButton
                 label="Reject"
-                onPress={() => {}}
+                onPress={() => review(item.id, 'rejected')}
                 style={styles.rejectBtn}
+                disabled={busy === item.id}
               />
             </View>
           </Card>
@@ -41,6 +84,7 @@ export default function VerificationQueueScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.level0 },
   title: { ...textStyles.headlineMdMobile, color: colors.onSurface, marginBottom: spacing.lg },
+  empty: { ...textStyles.bodyMd, color: colors.onSurfaceVariant, marginBottom: spacing.md },
   card: { marginBottom: spacing.md, gap: spacing.md },
   avatar: {
     width: 56,

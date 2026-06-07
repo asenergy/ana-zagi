@@ -1,45 +1,21 @@
 import { create } from 'zustand';
 import type { ContractorProfile, PortfolioItem } from '@/data/mock/types';
-import { getJSON, setJSON } from '@/lib/storage';
-
-const STORAGE_KEY = 'ana-zagi-contractor-profile';
+import {
+  addPortfolioItemApi,
+  getMyContractorProfile,
+  patchMyContractorProfile,
+  patchPortfolioItemApi,
+  removePortfolioItemApi,
+} from '@/lib/api/contractors';
 
 const DEFAULT_PROFILE: ContractorProfile = {
-  headline: 'Structural & Civil Engineering',
-  bio: 'Experienced contractor delivering residential and commercial projects across Nigeria with a focus on quality, safety, and on-time delivery.',
-  expertise: ['RCC', 'Finishing', 'Project Management', 'BOQ'],
-  serviceAreas: ['Lagos', 'Abuja', 'Port Harcourt'],
-  yearsExperience: 12,
-  portfolioItems: [
-    {
-      id: 'pi-1',
-      title: 'Luxury Villa - Asokoro',
-      buildingTypeId: 'residential:bungalow',
-      location: 'Abuja',
-      year: '2025',
-      description: 'Full structural build and finishing for a 5-room double-storey bungalow.',
-    },
-    {
-      id: 'pi-2',
-      title: 'Commercial Plaza - VI',
-      buildingTypeId: 'commercial:plaza',
-      location: 'Lagos',
-      year: '2024',
-      description: 'Three-floor retail plaza with underground parking.',
-    },
-    {
-      id: 'pi-3',
-      title: 'Estate Development - Lekki',
-      buildingTypeId: 'residential:terrace',
-      location: 'Lagos',
-      year: '2024',
-      description: '8-unit terrace block within a gated estate.',
-    },
-  ],
-  certifications: [
-    { name: 'COREN Registered Engineer', issuer: 'COREN', year: '2018' },
-    { name: 'Site Safety Management', issuer: 'NISafety', year: '2022' },
-  ],
+  headline: '',
+  bio: '',
+  expertise: [],
+  serviceAreas: [],
+  yearsExperience: 0,
+  portfolioItems: [],
+  certifications: [],
 };
 
 type State = {
@@ -49,6 +25,7 @@ type State = {
   updateProfile: (patch: Partial<ContractorProfile>) => Promise<void>;
   addPortfolioItem: (item: Omit<PortfolioItem, 'id'>) => Promise<void>;
   removePortfolioItem: (id: string) => Promise<void>;
+  setPortfolioItemImage: (id: string, imageKey: string) => Promise<void>;
 };
 
 export function selectProfileCompletion(state: { profile: ContractorProfile }): number {
@@ -73,35 +50,58 @@ export const useContractorProfileStore = create<State>((set, get) => ({
 
   hydrate: async () => {
     if (get().hydrated) return;
-    const saved = await getJSON<ContractorProfile>(STORAGE_KEY);
-    set({ profile: saved ?? DEFAULT_PROFILE, hydrated: true });
+    try {
+      const profile = await getMyContractorProfile();
+      set({ profile, hydrated: true });
+    } catch {
+      set({ hydrated: true });
+    }
   },
 
   updateProfile: async (patch) => {
-    const profile = { ...get().profile, ...patch };
-    await setJSON(STORAGE_KEY, profile);
-    set({ profile });
+    const { portfolioItems: _ignored, ...rest } = patch;
+    void _ignored;
+    const next = await patchMyContractorProfile(rest);
+    set({ profile: next });
   },
 
   addPortfolioItem: async (item) => {
-    const profile = {
-      ...get().profile,
-      portfolioItems: [
-        ...get().profile.portfolioItems,
-        { ...item, id: `pi-${Date.now()}` },
-      ],
-    };
-    await setJSON(STORAGE_KEY, profile);
-    set({ profile });
+    const imageKey = item.imageUri;
+    const created = await addPortfolioItemApi({
+      title: item.title,
+      buildingTypeId: item.buildingTypeId,
+      location: item.location,
+      year: item.year,
+      description: item.description,
+      ...(imageKey ? { imageKey } : {}),
+    });
+    set({
+      profile: {
+        ...get().profile,
+        portfolioItems: [...get().profile.portfolioItems, created],
+      },
+    });
   },
 
   removePortfolioItem: async (id) => {
-    const profile = {
-      ...get().profile,
-      portfolioItems: get().profile.portfolioItems.filter((p) => p.id !== id),
-    };
-    await setJSON(STORAGE_KEY, profile);
-    set({ profile });
+    await removePortfolioItemApi(id);
+    set({
+      profile: {
+        ...get().profile,
+        portfolioItems: get().profile.portfolioItems.filter((p) => p.id !== id),
+      },
+    });
   },
 
+  setPortfolioItemImage: async (id, imageKey) => {
+    const updated = await patchPortfolioItemApi(id, { imageKey });
+    set({
+      profile: {
+        ...get().profile,
+        portfolioItems: get().profile.portfolioItems.map((p) =>
+          p.id === id ? updated : p,
+        ),
+      },
+    });
+  },
 }));
